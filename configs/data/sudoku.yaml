@@ -1,0 +1,16 @@
+# Sudoku (S-FLM, arXiv:2605.11125), served by sudoku.py through sudoku_main.py (main.py does not know this dataset).
+# Sequence of 180 tokens over 12 ids: puzzle (0 = empty, rows separated by [SEP]) [BOS] solution (each row followed by [SEP]).
+train: sudoku
+valid: sudoku
+modality: text
+tokenizer_name_or_path: sudoku
+difficulty: hard          # easy (40 givens) | medium (35) | hard (30)
+n_train: 48000
+n_valid: 2000
+n_test: 2000
+data_seed: 0              # puzzle generation seed; the same data for every run
+gen_workers: 8            # CPU processes if the puzzles still have to be generated
+cache_dir: ${hydra:runtime.cwd}/data/sudoku
+keep_prompt_clean: True   # the puzzle half is never noised (trainer_base.Diffusion.nll); loss on the solution half only
+wrap: False
+streaming: False

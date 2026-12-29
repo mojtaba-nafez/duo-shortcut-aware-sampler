@@ -57,16 +57,14 @@ class Exponential(nn.Module):
         self.scale = scale
 
     def forward(self, x, use_trained_scaling_factor=False):
-        # print("x.shape", x.shape)
-        # print("x.max(), x.min(), x.mean()", x.max().item(), x.min().item(), x.mean().item())
-        # temp = torch.exp(torch.clamp(torch.mul(x, self.scale), max=self.max_val))
-        # print("temp.max(), temp.min(), temp.mean()", temp.max().item(), temp.min().item(), temp.mean().item())
+        # The scale is set on every call: 0.2 in training (or when the
+        # training-time scale is requested at inference), 0.04 otherwise.
         if self.training or use_trained_scaling_factor:
-            self.scale=0.2
+            self.scale = 0.2
         else:
-            self.scale=0.04
+            self.scale = 0.04
         return torch.exp(torch.clamp(torch.mul(x, self.scale), max=self.max_val))
-        
+
 
 class SoftplusActivation(nn.Module):
     """
@@ -74,7 +72,7 @@ class SoftplusActivation(nn.Module):
     Ensures positive outputs but avoids exploding values like exp()
     """
 
-    def __init__(self, beta=1.0, threshold=20.0,):
+    def __init__(self, beta=1.0, threshold=20.0):
         """
         Args:
             beta (float): controls the sharpness (default 1.0)
@@ -89,10 +87,9 @@ class SoftplusActivation(nn.Module):
         return torch.nn.functional.softplus(x, beta=self.beta, threshold=self.threshold)
 
 
-
 class eluplus1(nn.Module):
     """
-    Simple exponential activation function
+    ELU + 1 activation function (positive outputs)
     """
 
     def __init__(self):
@@ -124,7 +121,7 @@ class NVIB(nn.Module):
         **kwargs
     ):
         super().__init__()
-        
+
         # Dimensionality:
         # size_in: P
         # size_out: P
@@ -180,9 +177,8 @@ class NVIB(nn.Module):
         self.size_in = size_in
         self.size_out = size_out
         self.d = int(size_in / nheads)  # dimension of the head
-        # self.alpha_activation = SoftplusActivation()  # projection for alphas
+        # Alternatives tried in ablations: SoftplusActivation(), eluplus1()
         self.alpha_activation = Exponential()  # projection for alphas
-        # self.alpha_activation = eluplus1()  # projection for alphas
         self.mu_proj = nn.Linear(size_in, size_out)  # Project to mean
         self.logvar_proj = nn.Linear(size_in, size_out)  # Project log variance
         self.alpha_proj = Quadratic(size_in, 1)  # Project to model size
@@ -207,17 +203,17 @@ class NVIB(nn.Module):
                 self.prior_mu.copy_(self._init_prior_mu)
             else:
                 self.prior_mu.zero_()  # [P] zeros
-            
+
             if self._init_prior_var is not None:
                 self.prior_var.copy_(self._init_prior_var)
             else:
                 self.prior_var.fill_(1.0)  # [P] ones
-            
+
             if self._init_prior_log_alpha is not None:
                 self.prior_log_alpha.copy_(self._init_prior_log_alpha)
             else:
                 self.prior_log_alpha.zero_()  # [1] zero
-            
+
             if self._init_prior_log_alpha_stdev is not None:
                 self.prior_log_alpha_stdev.copy_(self._init_prior_log_alpha_stdev)
             else:
@@ -241,7 +237,6 @@ class NVIB(nn.Module):
         # Initialise alpha projection
         nn.init.constant_(self.alpha_proj.quadratic.weight, 1 / (2 * math.sqrt(self.d)))
         nn.init.constant_(self.alpha_proj.linear.weight, 0)
-        # print("alpha_tau:", self.alpha_tau)
         init_vector_(self.alpha_proj.linear.bias,
             # Standard deviation of log alpha
             self.prior_log_alpha_stdev * (self.alpha_tau),
@@ -281,18 +276,18 @@ class NVIB(nn.Module):
         # Sample from the gamma distribution
         if self.training:
             # rsample() can cause NaNs when the alphas are too large and too small.
-            #    We keep the proportion and scale it. Also we need to clamp the masked values  
-            
+            #    We keep the proportion and scale it. Also we need to clamp the masked values
+
             # Clamp the masked values!
             if mask is not None:
                 alpha.masked_fill_(mask, 1.17549435e-38)
 
-            alpha_safe = alpha # + 0.01
-   
+            alpha_safe = alpha
+
             gamma_dist = torch.distributions.Gamma(
                 alpha_safe, torch.ones_like(alpha_safe))
             gammas = gamma_dist.rsample()
-           
+
         # Testing the alphas don't have noise
         else:
             gammas = alpha
@@ -301,7 +296,7 @@ class NVIB(nn.Module):
             gammas.masked_fill_(mask.bool(), 0)
         normalising_sum = torch.sum(
             gammas, 1, keepdim=True) + torch.finfo(gammas.dtype).tiny
-        
+
         pi = torch.div(gammas, normalising_sum)
 
         return pi
@@ -364,16 +359,12 @@ class NVIB(nn.Module):
             k0 = torch.full((alpha.size(0),), alpha.size(1),
                             device=alpha.device)  # [B]
 
-        # k0 = 1
         # Input length
         n = k0  # / self.kappa  # [B]
-        # print("k0:", k0) #  ~ sequence length (number of tokens) ==> tensor([167], device='cuda:0')
 
         alpha = alpha.masked_fill(
             mask.unsqueeze(-1), 0) if mask is not None else alpha
-        # print("alpha.shape", alpha.shape) # alpha.shape torch.Size([1, 167, 1])
         alpha0_q = torch.sum(alpha, 1).squeeze(-1).to(torch.float64)  # [B]
-        # print("alpha0_q.shape", alpha0_q.shape) # alpha0_q.shape torch.Size([1])
 
         # Conditional prior with lower bound. Sentence length weighted by delta
         alpha0_p = (
@@ -396,15 +387,13 @@ class NVIB(nn.Module):
         The latent layer for NVIB. Notice length comes in as NS and exits Nl (Ns+1) for the prior
         :param encoder_output:[B, Ns, P]
         :param mask: [B,Ns] boolean mask. True is padding
-        :return: A tuple of outputs (z, mu, logvar, alpha, pi, memory_key_padding_mask)
+        :return: A tuple of outputs (z, pi, mu, logvar, alpha, memory_key_padding_mask)
                 z: sample from the gaussian [B,Nl,P]
                 pi: sampled from the dirichlet [B,Nl,1]
                 mu: means from the latent layer [B,Nl,P]
                 logvar: logged variances from the latent layer [B, Nl, P]
                 alpha: logged psuedo-counts from the latent layer [B,Nl,heads]
                 memory_key_padding_mask: from the latent layer [B,Nl]
-
-
         """
 
         # Get batch size
@@ -422,27 +411,18 @@ class NVIB(nn.Module):
         mu = torch.cat((self.prior_mu.repeat(B, 1, 1), mu), 1)
         logvar = torch.cat(
             (torch.log(self.prior_var).repeat(B, 1, 1), logvar), 1)
-        
+
         alpha = torch.cat((self.alpha_activation(
             self.prior_log_alpha, use_trained_scaling_factor=use_trained_scaling_factor).repeat(B, 1, 1), alpha), 1)
-        
+
         mask = (
             torch.cat(
                 (torch.zeros((B, 1), dtype=torch.bool, device=mask.device), mask), 1)
             if mask is not None
             else None
         )
-        
+
         z = self.reparameterize_gaussian(mu, logvar, activate_nvib_noise=activate_nvib_noise)
         pi = self.reparameterize_dirichlet(alpha, mask)
-       
-        # return {
-        #         "z": z,
-        #         "pi": pi,
-        #         "memory_key_padding_mask": mask, # .transpose(2, 0).squeeze(0),  # [B,Nl]
-        #         "mu": mu,
-        #         "logvar": logvar,
-        #         "alpha": alpha,
-        #         }
-        return z, pi, mu, logvar, alpha, mask
 
+        return z, pi, mu, logvar, alpha, mask

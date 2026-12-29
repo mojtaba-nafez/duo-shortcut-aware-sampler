@@ -195,35 +195,6 @@ def _train(diffusion_model, config, logger, tokenizer):
 
   train_ds, valid_ds = dataloader.get_dataloaders(
     config, tokenizer)
-  '''
-  # =================================================
-  # DEBUG SMALL TRAINING DATASET
-  # =================================================
-  from torch.utils.data import DataLoader, Subset
-
-  num_debug_samples = 1000
-
-  small_train_dataset = Subset(
-      train_ds.dataset,
-      range(min(num_debug_samples, len(train_ds.dataset)))
-  )
-
-  train_ds = DataLoader(
-      small_train_dataset,
-      batch_size=train_ds.batch_size,
-      shuffle=True,
-      num_workers=train_ds.num_workers,
-      pin_memory=train_ds.pin_memory,
-      collate_fn=train_ds.collate_fn,
-      drop_last=train_ds.drop_last,
-  )
-
-  print("====================================")
-  print(f"DEBUG DATASET SIZE = {len(small_train_dataset)}")
-  print(f"DEBUG NUM BATCHES  = {len(train_ds)}")
-  print("====================================")
-  '''
-
   _print_batch(config, train_ds, valid_ds, tokenizer)
 
   if config.training.finetune_path != '':
@@ -232,12 +203,10 @@ def _train(diffusion_model, config, logger, tokenizer):
       config.training.finetune_path,
       tokenizer=tokenizer,
       config=config,
-      map_location='cpu')                                            # add
-    model.fast_forward_epochs = model.fast_forward_batches = None    # add
-    # model = diffusion_model.load_from_checkpoint(
-    #   config.training.finetune_path,
-    #   tokenizer=tokenizer,
-    #   config=config)
+      map_location='cpu')
+    # Fine-tuning starts a new run: do not fast-forward the data sampler to
+    # the position stored in the checkpoint.
+    model.fast_forward_epochs = model.fast_forward_batches = None
   else:
     model = diffusion_model(config, tokenizer=valid_ds.tokenizer)
 
@@ -367,7 +336,7 @@ def main(config):
     _eval_ppl(**kwargs)
   elif config.mode == 'fid_eval':
     _eval_fid(**kwargs)
-  elif config.mode == 'gsm8k_eval':
+  elif config.mode == 'gsm8k_eval':  # TinyGSM models, see tinygsm.py
     tinygsm.gsm8k_eval(**kwargs)
   else:
     _train(**kwargs)

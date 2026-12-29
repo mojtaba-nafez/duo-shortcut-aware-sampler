@@ -1,0 +1,16 @@
+train: tiny_gsm  # handled by tinygsm.get_dataloaders (hook at the top of dataloader.get_dataloaders)
+valid: tiny_gsm
+modality: text
+tokenizer_name_or_path: HuggingFaceTB/SmolLM-135M  # S-FLM's TinyGSM tokenizer
+cache_dir: /idiap/temp/mnafez/research/duo/data
+wrap: False             # one problem per sequence, right-padded to model.length
+streaming: False
+insert_train_eos: True
+insert_valid_eos: True
+separator: '\n'         # single quotes = the literal 2 characters backslash-n, exactly as in S-FLM (keeps their checkpoints usable)
+train_on_prompt: False  # loss only on the answer ...
+train_on_pad: True      # ... and on the trailing pads, so the model learns where to stop
+keep_prompt_clean: True # never noise the prompt in training (it is clamped at sampling time)
+filter_too_long: True   # drop problems longer than model.length
+val_ratio: 0.01
+val_seed: 42

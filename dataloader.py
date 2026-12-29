@@ -24,7 +24,9 @@ import transformers
 
 import tinygsm
 import utils
-from tinygsm import VocabSizeTokenizerWrapper  # noqa: F401  lets torch.load unpickle S-FLM checkpoints
+# Re-exported so that torch.load can unpickle S-FLM checkpoints, whose
+# tokenizer was pickled as `dataloader.VocabSizeTokenizerWrapper`.
+from tinygsm import VocabSizeTokenizerWrapper  # noqa: F401
 
 LOGGER = utils.get_logger(__name__)
 
@@ -107,7 +109,7 @@ def wt_detokenizer(string):
   string = string.replace(" @-@ ", "-")
   string = string.replace(" @,@ ", ",")
   string = string.replace(" @.@ ", ".")
-  # punctuationdataloader
+  # punctuation
   string = string.replace(" : ", ": ")
   string = string.replace(" ; ", "; ")
   string = string.replace(" . ", ". ")
@@ -772,7 +774,9 @@ def get_dataloaders(config, tokenizer, skip_train=False,
     raise ValueError(
       f'Eval Batch Size for {config.eval.batch_size} '
       f'not divisible by {num_gpus}.')
-  if config.data.train == 'tiny_gsm': return tinygsm.get_dataloaders(config, tokenizer, skip_train, skip_valid, valid_seed)
+  if config.data.train == 'tiny_gsm':
+    return tinygsm.get_dataloaders(
+      config, tokenizer, skip_train, skip_valid, valid_seed)
   if skip_train:
     train_set = None
   else:

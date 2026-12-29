@@ -1,14 +1,39 @@
-.DS_Store
-
+# --------------------------------------------------------------------------
+# Project artifacts (never tracked)
+# --------------------------------------------------------------------------
+# Datasets / HF caches.  Anchored to the repo root on purpose: an unanchored
+# `data` pattern also ignores `configs/data/`.
+/data/
 .hf_cache
-test/
+s-sahoo/
+
+# Checkpoints / weights
+weights/
+our-pretrain-weights/
+our-cscs-trained-checkpoints/
+
+# Run outputs, logs and experiment results (see results/README.md)
 outputs/
 wandb/
 watch_folder/
+/results/*
+!/results/README.md
+/logs/
+# Link to results/random_perturbation (other repos write to this path).
+/rand_perturb_exp
+# Slurm logs of the CSCS training scripts (in the CSCS checkout).
+logs-train-slurm/
+
+# Scratch files
+test/
 notes.md
 grid_search.sh
 *.ipynb
+.DS_Store
 
+# --------------------------------------------------------------------------
+# Python (github/gitignore template)
+# --------------------------------------------------------------------------
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -169,29 +194,4 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 .idea/
-weights/
-data/
-s-sahoo/
-
-data
-logs-train-slurm/
-our-pretrain-weights/
-outputs
-
-
-
-our-cscs-trained-checkpoints/
-
-logs-eval-slurm/
-
-greedy-tail-ablation-result/
-greedy-tail-ablation-mauve-result/
-rand_perturb_exp/
-/our-pretrain-weights
-
-/exposure_bias
-/validation_loss_result/
-/temp/
-/rebuttal_greedy_tail/
-/nucleus-sampling-ablation-result/
-/nucleus-sampling-ablation-smoke/
+/results/

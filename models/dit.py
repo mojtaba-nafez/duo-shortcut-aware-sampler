@@ -9,7 +9,8 @@ import omegaconf
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from models.DDiT_NVIB_block import DDiT_NVIB_Block
+
+from models.nvib_block import DDiT_NVIB_Block
 
 # Flags required to enable jit fusion kernels
 torch._C._jit_set_profiling_mode(False)
@@ -132,19 +133,19 @@ def apply_rotary_pos_emb(qkv, cos, sin):
   return flash_attn.layers.rotary.apply_rotary_emb_qkv_(qkv, cos, sin)
 
 
-def regular_attention_multi_headed(q, k, v, layer_number=-1, remove_self_attn=False):
-  b, s, h, d = q.shape  # [B, S, H, D]
+def regular_attention_multi_headed(q, k, v, layer_number=-1,
+                                   remove_self_attn=False):
+  """Bidirectional attention; q, k, v: [batch, seq_len, n_heads, head_dim].
 
-  # (B, H, S, S) attention logits mask
+  An additive [S, S] mask is always passed to SDPA. It is all zeros, except
+  with shortcut removal (`remove_self_attn`), where blocks with
+  `layer_number > 6` mask the diagonal so no token attends to itself.
+  """
+  b, s, h, d = q.shape
   diag_mask = torch.zeros((s, s), device=q.device, dtype=q.dtype)
-  diag_mask.fill_(0.0)
-
-  # if layer_number > 6 and layer_number <= 11:
   if remove_self_attn and (layer_number > 6):
-  # if remove_self_attn:
-      diag_mask.fill_diagonal_(-torch.inf)
-
-  # expand to [B, H, S, S]
+    diag_mask.fill_diagonal_(-torch.inf)
+  # [B, H, S, S]
   attn_mask = diag_mask.unsqueeze(0).unsqueeze(0).expand(b, h, s, s)
 
   attention_output = F.scaled_dot_product_attention(
@@ -153,25 +154,10 @@ def regular_attention_multi_headed(q, k, v, layer_number=-1, remove_self_attn=Fa
     value=v.transpose(1, 2),
     attn_mask=attn_mask,
     dropout_p=0.0,
-    is_causal=False
-  )
-
+    is_causal=False)
+  # [batch_size, seq_len, num_heads, head_dim]
   attention_output = attention_output.transpose(1, 2)
   return einops.rearrange(attention_output, 'b s h d -> b s (h d)')
-
-# def regular_attention_multi_headed(q, k, v):
-#   # Assuming qkv is a tensor with shape [batch, seq_len, 3, num_heads, head_dim]
-#   # where the 3 represents Q, K, V packed in that order
-#   attention_output = F.scaled_dot_product_attention(
-#     query=q.transpose(1, 2),
-#     key=k.transpose(1, 2),
-#     value=v.transpose(1, 2),
-#     attn_mask=None,
-#     dropout_p=0.0,
-#     is_causal=False)
-#   # [batch_size, seq_len, num_heads, head_dim]
-#   attention_output = attention_output.transpose(1, 2)
-#   return einops.rearrange(attention_output, 'b s h d -> b s (h d)')
 
 
 #################################################################################
@@ -350,7 +336,7 @@ class DDiTBlock(nn.Module):
       nn.Linear(mlp_ratio * dim, dim, bias=True))
     self.dropout2 = nn.Dropout(dropout)
     self.dropout = dropout
-    self.layer_number = layer_number 
+    self.layer_number = layer_number
 
     if self.adaLN:
       self.adaLN_modulation = nn.Linear(cond_dim, 6 * dim)
@@ -365,8 +351,12 @@ class DDiTBlock(nn.Module):
       return bias_dropout_add_scale_fused_inference
 
 
-  def forward(self, x, rotary_cos_sin, c=None, remove_self_attn=False, kl_loss=False, use_trained_scaling_factor=False, activate_nvib_noise=False):
-
+  def forward(self, x, rotary_cos_sin, c=None, remove_self_attn=False,
+              kl_loss=False, use_trained_scaling_factor=False,
+              activate_nvib_noise=False):
+    # `kl_loss`, `use_trained_scaling_factor` and `activate_nvib_noise` are
+    # only used by DDiT_NVIB_Block; they are accepted here so that all blocks
+    # share the same call signature.
     bias_dropout_scale_fn = self._get_bias_dropout_scale()
 
     x_skip = x
@@ -387,7 +377,9 @@ class DDiTBlock(nn.Module):
       h=self.n_heads)
     q, k, v = split_and_apply_rotary_pos_emb(qkv, rotary_cos_sin)
     
-    x = regular_attention_multi_headed(q, k, v, layer_number=self.layer_number, remove_self_attn=remove_self_attn)
+    x = regular_attention_multi_headed(
+      q, k, v, layer_number=self.layer_number,
+      remove_self_attn=remove_self_attn)
 
     if self.adaLN:
       x = bias_dropout_scale_fn(self.attn_out(x),
@@ -481,6 +473,7 @@ class DIT(nn.Module, huggingface_hub.PyTorchModelHubMixin):
           n_heads=config.model.n_heads,
           dropout=config.model.dropout)
       elif ii in config.model.nvib_layers:
+        # NVIB attention in the blocks listed in `model.nvib_layers`.
         block = DDiT_NVIB_Block(
           dim=dim,
           n_heads=config.model.n_heads,
@@ -510,21 +503,23 @@ class DIT(nn.Module, huggingface_hub.PyTorchModelHubMixin):
     else:
       return  bias_dropout_add_scale_fused_inference
 
-  def forward(self, x, sigma, class_cond=None, weights=None, mask_embedding_blending=False, remove_self_attn=False, latent_noise=False, kl_loss=False, use_trained_scaling_factor=False, activate_nvib_noise=False):
+  def forward(self, x, sigma, class_cond=None, weights=None,
+              remove_self_attn=False, latent_noise=False, kl_loss=False,
+              use_trained_scaling_factor=False, activate_nvib_noise=False):
+    """
+    Args:
+      remove_self_attn: shortcut removal; blocks after block 6 cannot attend
+        to the token itself (see `regular_attention_multi_headed`).
+      latent_noise: add Gaussian noise (2% of the hidden-state std) to the
+        input of blocks 4-8.
+      kl_loss: make the NVIB blocks compute their KL terms outside training.
+      use_trained_scaling_factor: NVIB blocks use the training-time alpha
+        scaling (0.2) at inference instead of 0.04.
+      activate_nvib_noise: sample the NVIB Gaussian latents at inference
+        instead of using their means.
+    """
     assert class_cond is None, 'Not implemented for DiT'
-    indices = x.clone()
     x = self.vocab_embed(x, weights)
-    '''
-    mask_id = 50257
-    mask_weight = 0.35
-    # mask_weight = 0.4
-    if mask_embedding_blending:
-        not_already_masked = (indices != mask_id).unsqueeze(-1)
-        mask_token_emb = self.vocab_embed(torch.full_like(indices, mask_id))
-        mixed_x = ((1 - mask_weight) * x) + (mask_weight * mask_token_emb)
-        x = mixed_x
-        # x = torch.where(not_already_masked, mixed_x, x)
-    '''
     if self.causal:
       t_cond = None
     else:
@@ -534,13 +529,16 @@ class DIT(nn.Module, huggingface_hub.PyTorchModelHubMixin):
     with torch.amp.autocast('cuda', dtype=torch.bfloat16):
       for i in range(len(self.blocks)):
         if latent_noise:
-          if i in [4, 5, 6, 7, 8]: # N10
+          if i in [4, 5, 6, 7, 8]:
             std = x.std(unbiased=False).detach()
-            # noise_std = 0.07 # N10 original
-            noise_std = 0.02 # N12
+            noise_std = 0.02
             x = x + torch.randn_like(x) * (noise_std * std)
-        
-        x = self.blocks[i](x, rotary_cos_sin, c=t_cond, remove_self_attn=remove_self_attn, kl_loss=kl_loss, use_trained_scaling_factor=use_trained_scaling_factor, activate_nvib_noise=activate_nvib_noise)
+        x = self.blocks[i](
+          x, rotary_cos_sin, c=t_cond,
+          remove_self_attn=remove_self_attn,
+          kl_loss=kl_loss,
+          use_trained_scaling_factor=use_trained_scaling_factor,
+          activate_nvib_noise=activate_nvib_noise)
       x = self.output_layer(x, c=t_cond)
 
     return x

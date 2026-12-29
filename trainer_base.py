@@ -17,6 +17,7 @@ import time
 import torch
 import math
 import torch.distributed as dist
+import json
 
 @dataclass
 class Loss:
@@ -92,6 +93,8 @@ class TrainerBase(L.LightningModule):
     print("self.clean_conf_lambda", self.clean_conf_lambda)
     self.clean_conf_time_power = getattr(config.algo, 'clean_conf_time_power', 0.0)  # 0 = flat (matches what you already have)
     self.clean_conf_t_threshold = getattr(config.algo, 'clean_conf_t_threshold', 0.7)  # 1.0 = never gates off
+    
+    self.val_loss_save_path = getattr(config, 'val_loss_save_path', "nelbo") 
 
 
     self.latent_noise = config.latent_noise
@@ -427,6 +430,10 @@ class TrainerBase(L.LightningModule):
   def on_validation_epoch_start(self):
     self.metrics.reset()
     self._eval_mode()
+    
+    self.split_S = torch.zeros(4, 10, dtype=torch.float64, device=self.device) # NEW
+    self.split_N = torch.zeros_like(self.split_S) # NEW
+    
     assert self.metrics.valid_nlls.nll.mean_value == 0
     assert self.metrics.valid_nlls.nll.weight == 0
 
@@ -459,6 +466,62 @@ class TrainerBase(L.LightningModule):
     return losses.loss
 
   def on_validation_epoch_end(self):
+    S, N = self.split_S.clone(), self.split_N.clone()
+    if dist.is_available() and dist.is_initialized(): dist.all_reduce(S); dist.all_reduce(N)
+    if self.trainer.is_global_zero:
+      path = f'{self.val_loss_save_path}_{self.global_step}'
+      torch.save({'S': S.cpu(), 'N': N.cpu()}, f'{path}.pt')
+      S, N = S.cpu().double(), N.cpu().double(); nb = S.shape[1]; cats = ['clean_right', 'clean_wrong', 'corrupt_right', 'corrupt_wrong']
+      tot = (S.sum() / N.sum()).item(); m = S.sum(1) / N.sum(1).clamp(min=1); mb = S / N.clamp(min=1)
+      L = lambda v, n: [round(float(a), 6) if c > 0 else None for a, c in zip(v, n)]  # per-bin list; None where the bin has no tokens
+      acc_c, acc_r = N[0] / (N[0] + N[1]).clamp(min=1), N[2] / (N[2] + N[3]).clamp(min=1)
+      cfg = self.config; g = lambda f: (lambda: f())
+      safe = lambda f: (lambda: f())
+      def get(f):
+        try: return f()
+        except Exception: return None
+      out = {
+        'description': {
+          'summary': 'Validation NELBO (the likelihood upper bound, WITHOUT the CTR-Reg term) decomposed by position type (clean vs corrupted) and by whether the model argmax prediction is correct, overall and per noise-level bin.',
+          'units': 'All loss values are in nats per token (natural log). PPL = exp(NELBO per token). BPD = NELBO per token / ln 2.',
+          'estimator': 'One diffusion time t ~ U[sampling_eps, 1] per sequence (antithetic/stratified within each batch) and one uniform-noise corruption z_t per sequence; per-token loss = DUO_BASE.nll_per_token (continuous-time NELBO integrand).',
+          'categories': {
+            'clean_right': 'position left unperturbed (z_t == x0) AND argmax prediction == x0 (token retained)',
+            'clean_wrong': 'position left unperturbed (z_t == x0) AND argmax prediction != x0 (correct token would be replaced: retention error)',
+            'corrupt_right': 'position corrupted (z_t != x0) AND argmax prediction == x0 (successful revision)',
+            'corrupt_wrong': 'position corrupted (z_t != x0) AND argmax prediction != x0 (revision error)'},
+          'penalty': 'Penalty for a wrong prediction = mean NELBO of the *_wrong category minus mean NELBO of the *_right category, within the same position type (nats).',
+          'accuracy': 'acc_clean = fraction of clean positions whose argmax equals x0 (retention); acc_corrupt = fraction of corrupted positions whose argmax equals x0 (revision).',
+          'clean_share': 'Fraction of the total NELBO contributed by clean positions.',
+          't_bins': 'Bins over diffusion time t in [0,1], low noise (t ~ 0, alpha_t ~ 1) to high noise (t ~ 1). With the log-linear schedule, fraction of corrupted tokens ~ t.',
+          'note': 'Uniform draws that coincide with the original token count as clean, consistent with the NELBO definition (x_eq_xt). Per-category means compared ACROSS models are subject to selection effects (the set of wrong positions differs).'},
+        'setup': {
+          'checkpoint_path': get(lambda: cfg.eval.checkpoint_path), 'valid_dataset': get(lambda: cfg.data.valid), 'seed': get(lambda: cfg.seed),
+          'eval_batch_size': get(lambda: cfg.loader.eval_batch_size), 'world_size': get(lambda: self.trainer.world_size), 'global_step': int(self.global_step),
+          'noise_schedule': get(lambda: cfg.noise.type), 'sampling_eps': float(self.sampling_eps), 'vocab_size': int(self.vocab_size), 'seq_length': int(self.num_tokens),
+          'clean_conf_lambda_in_eval_config': float(self.clean_conf_lambda), 'use_ema': self.ema is not None and not get(lambda: cfg.eval.disable_ema)},
+        'overall': {
+          'nelbo_per_token': tot, 'ppl': float(np.exp(tot)), 'bpd': tot / np.log(2), 'num_tokens': float(N.sum()), 'clean_share': float(S[:2].sum() / S.sum()),
+          'acc_clean': float(N[0].sum() / N[:2].sum()), 'acc_corrupt': float(N[2].sum() / N[2:].sum()),
+          'mean_nelbo_clean': float(S[:2].sum() / N[:2].sum()), 'mean_nelbo_corrupt': float(S[2:].sum() / N[2:].sum()),
+          'penalty_clean': float(m[1] - m[0]), 'penalty_corrupt': float(m[3] - m[2])},
+        'categories': {c: {'mean_nelbo_per_token': float(m[i]), 'total_nelbo': float(S[i].sum()), 'num_tokens': float(N[i].sum())} for i, c in enumerate(cats)},
+        'per_t_bin': {
+          't_bin_edges': [i / nb for i in range(nb + 1)], 't_bin_centers': [(i + 0.5) / nb for i in range(nb)],
+          'acc_clean': L(acc_c, N[0] + N[1]), 'acc_corrupt': L(acc_r, N[2] + N[3]),
+          'penalty_clean': L(mb[1] - mb[0], torch.minimum(N[0], N[1])), 'penalty_corrupt': L(mb[3] - mb[2], torch.minimum(N[2], N[3])),
+          'mean_nelbo_per_token': {c: L(mb[i], N[i]) for i, c in enumerate(cats)}, 'num_tokens': {c: N[i].tolist() for i, c in enumerate(cats)}}}
+      with open(f'{path}.json', 'w') as fp: json.dump(out, fp, indent=2)
+      o = out['overall']; f = lambda v: np.array(v, dtype=float).round(3)
+      print(f"NELBO/tok {o['nelbo_per_token']:.4f} PPL {o['ppl']:.2f} | clean share {o['clean_share']:.3f} | saved {path}.json")
+      print(f"CLEAN   acc {o['acc_clean']:.3f} | right {m[0]:.4f} wrong {m[1]:.4f} penalty {o['penalty_clean']:.4f}")
+      print(f"CORRUPT acc {o['acc_corrupt']:.3f} | right {m[2]:.4f} wrong {m[3]:.4f} penalty {o['penalty_corrupt']:.4f}")
+      p = out['per_t_bin']; print('per t-bin, low -> high noise')
+      print('acc clean    ', f(p['acc_clean'])); print('acc corrupt  ', f(p['acc_corrupt'])); print('pen clean    ', f(p['penalty_clean'])); print('pen corrupt  ', f(p['penalty_corrupt']))
+      print('count per cat', f(N.sum(1)))
+    del self.split_S, self.split_N
+    
+    
     for k, v in self.metrics.valid_nlls.items():
       self.log(name=k,  value=v.compute(), on_step=False,
                on_epoch=True, sync_dist=True)
@@ -545,6 +608,7 @@ class TrainerBase(L.LightningModule):
     (input_tokens, output_tokens,
      valid_tokens) = self._process_model_input(
        x0, valid_tokens)
+    self._valid_mask = valid_tokens
     loss = self.nll(input_tokens, labels, output_tokens,
                     current_accumulation_step, train_mode)
     assert loss.ndim == 2
@@ -693,6 +757,7 @@ class Diffusion(TrainerBase):
     sigma = self._sigma_from_alphat(alpha_t)
 
     xt = self.q_xt(x0, alpha_t)
+    if self.config.data.get('keep_prompt_clean', False): xt = torch.where(self._valid_mask.bool(), xt, x0)  # TinyGSM: the prompt (loss mask 0) is never noised
     # Handle class-conditional training, with class dropout
     if self.class_conditional:
       assert labels is not None
@@ -710,11 +775,26 @@ class Diffusion(TrainerBase):
     loss = self.nll_per_token(
       log_x_theta=log_x_theta, xt=xt, x0=x0, alpha_t=alpha_t, dalpha_t=dalpha_t,
       low_var=train_mode and self.loss_type == 'low_var')
-
+    
+    if not train_mode and hasattr(self, 'split_S'):
+      nb = self.split_S.shape[1]; b = (t * nb).long().clamp(0, nb - 1); mask = self._valid_mask.float()
+      pred = log_x_theta.argmax(-1); right = (pred == x0).float(); clean = (xt == x0).float() * mask; corr = (xt != x0).float() * mask
+      for k, m in enumerate([clean * right, clean * (1 - right), corr * right, corr * (1 - right)]):  # clean-right, clean-wrong, corr-right, corr-wrong
+        self.split_S[k].index_add_(0, b, (loss.detach() * m).sum(-1).double()); self.split_N[k].index_add_(0, b, m.sum(-1).double())
+    
     if self.clean_conf_lambda > 0 and train_mode:
       loss = loss + self.clean_conf_lambda * self._clean_confidence_loss(log_x_theta, xt, x0, t)
-
     return loss
+ 
+
+    # self.clean_conf_t_threshold = 1.0
+    # self.clean_conf_time_power = 0.0
+    # self.clean_conf_lambda = 0.02
+
+    # if self.clean_conf_lambda > 0 and train_mode:
+    #   loss = loss + self.clean_conf_lambda * self._clean_confidence_loss(log_x_theta, xt, x0, t)
+
+    # return loss
     '''
     log_x_theta = self.forward(xt, sigma=sigma, labels=labels, kl_loss=True)
     utils.print_nans(log_x_theta, 'model_output')
@@ -980,7 +1060,7 @@ class Diffusion(TrainerBase):
           dt=None, p_x0=p_x0_cache, noise_removal_step=True)
     elif self.config.sampling.noise_removal == 'greedy':
       sigma = self._sigma_from_alphat(self.noise(t0)[1])
-      x = self.forward(xt=x, sigma=sigma).argmax(dim=-1)
+      for _ in range(self.config.sampling.get('noise_removal_steps', 1)): x = self.forward(xt=x, sigma=sigma).argmax(dim=-1)  # g greedy-tail steps at t=δ (Eq. 7); default 1 = DUO's sampler
     return x
 
   @torch.no_grad

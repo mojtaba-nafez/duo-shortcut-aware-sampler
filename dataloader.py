@@ -22,7 +22,9 @@ from torchvision import transforms as th_transforms
 
 import transformers
 
+import tinygsm
 import utils
+from tinygsm import VocabSizeTokenizerWrapper  # noqa: F401  lets torch.load unpickle S-FLM checkpoints
 
 LOGGER = utils.get_logger(__name__)
 
@@ -770,6 +772,7 @@ def get_dataloaders(config, tokenizer, skip_train=False,
     raise ValueError(
       f'Eval Batch Size for {config.eval.batch_size} '
       f'not divisible by {num_gpus}.')
+  if config.data.train == 'tiny_gsm': return tinygsm.get_dataloaders(config, tokenizer, skip_train, skip_valid, valid_seed)
   if skip_train:
     train_set = None
   else:

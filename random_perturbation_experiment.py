@@ -110,6 +110,9 @@ def _generate_samples(diffusion_model, config, logger, tokenizer):
     chunk_size = getattr(config, "chunk_size", 512)
     batch_size = getattr(config, "batch_size", 32)
     corruption_prob = getattr(config, "corruption_prob", 0.2)
+    use_trained_scaling_factor = getattr(config, "use_trained_scaling_factor", True)
+    activate_nvib_noise = getattr(config, "activate_nvib_noise", True)
+
     print(f"Loading dataset from {dataset_path} with chunk_size={chunk_size}, batch_size={batch_size}, corruption_prob={corruption_prob}")
     
     sep = "<|endoftext|>"
@@ -175,7 +178,7 @@ def _generate_samples(diffusion_model, config, logger, tokenizer):
                 # logits = model.backbone(x=x, sigma=sigma, class_cond=None, weights=None, mask_embedding_blending=False, remove_self_attn=False)#.argmax(dim=-1)
                 # logits = model.backbone(x=x, sigma=sigma, class_cond=None, weights=None, mask_embedding_blending=True, remove_self_attn=False)#.argmax(dim=-1)
                 # logits = model.backbone(x=x, sigma=sigma, class_cond=None, weights=None, mask_embedding_blending=False, remove_self_attn=True)#.argmax(dim=-1)
-                logits = model.backbone(x=x, sigma=sigma, class_cond=None, weights=None, mask_embedding_blending=False, remove_self_attn=False)# .argmax(dim=-1)
+                logits = model.backbone(x=x, sigma=sigma, class_cond=None, weights=None, mask_embedding_blending=False, remove_self_attn=False, use_trained_scaling_factor=use_trained_scaling_factor, activate_nvib_noise=activate_nvib_noise)# .argmax(dim=-1)
 
             # logits = torch.where(~corruption_mask.unsqueeze(-1), logits, torch.tensor(-float('inf'), device=logits.device))
             # --- PASS-1 PREDICTIONS ---

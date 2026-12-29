@@ -44,3 +44,8 @@ sbatch -p gpu -A balm /idiap/temp/mnafez/research/duo/slurm_scripts/idiap/coef-0
 
 sbatch -p gpu -A balm /idiap/temp/mnafez/research/duo/slurm_scripts/idiap/thresh-disable-ablation_greedy_tail.sh
 sbatch -p gpu -A balm /idiap/temp/mnafez/research/duo/slurm_scripts/idiap/thresh-disable-ablation_rand_corruption_exp.sh
+
+sbatch -p gpu -A balm /idiap/temp/mnafez/research/duo/slurm_scripts/idiap/validation_loss.sh
+
+
+

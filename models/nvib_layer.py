@@ -180,8 +180,8 @@ class NVIB(nn.Module):
         self.size_in = size_in
         self.size_out = size_out
         self.d = int(size_in / nheads)  # dimension of the head
-        self.alpha_activation = SoftplusActivation()  # projection for alphas
-        # self.alpha_activation = Exponential()  # projection for alphas
+        # self.alpha_activation = SoftplusActivation()  # projection for alphas
+        self.alpha_activation = Exponential()  # projection for alphas
         # self.alpha_activation = eluplus1()  # projection for alphas
         self.mu_proj = nn.Linear(size_in, size_out)  # Project to mean
         self.logvar_proj = nn.Linear(size_in, size_out)  # Project log variance

@@ -116,3 +116,11 @@ checkpointing:
   # Note: `checkpoints` path should correspond to `checkpoint_every_n_steps.dirpath`
   resume_from_ckpt: true
   resume_ckpt_path: ${.save_dir}/checkpoints/last.ckpt
+
+gsm8k:  # mode=gsm8k_eval (tinygsm.gsm8k_eval)
+  data_path: ${hydra:runtime.cwd}/data/gsm8k_test.json  # launch dir, not the run dir (hydra.job.chdir=true)
+  output_dir: ${cwd:}      # = hydra run dir after chdir; the slurm script overrides it
+  steps: [32, 128, 1024]   # int or list; one JSON per value
+  temperature: 1.0
+  batch_size: 64           # prompts per sampling batch
+  timeout: 5.0             # seconds per sandboxed program

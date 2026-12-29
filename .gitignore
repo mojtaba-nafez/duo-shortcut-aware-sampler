@@ -188,3 +188,10 @@ greedy-tail-ablation-result/
 greedy-tail-ablation-mauve-result/
 rand_perturb_exp/
 /our-pretrain-weights
+
+/exposure_bias
+/validation_loss_result/
+/temp/
+/rebuttal_greedy_tail/
+/nucleus-sampling-ablation-result/
+/nucleus-sampling-ablation-smoke/

@@ -16,6 +16,7 @@ from tqdm import tqdm, trange
 
 import algo
 import dataloader
+import tinygsm
 import utils
 
 omegaconf.OmegaConf.register_new_resolver(
@@ -230,7 +231,13 @@ def _train(diffusion_model, config, logger, tokenizer):
     model = diffusion_model.load_from_checkpoint(
       config.training.finetune_path,
       tokenizer=tokenizer,
-      config=config)
+      config=config,
+      map_location='cpu')                                            # add
+    model.fast_forward_epochs = model.fast_forward_batches = None    # add
+    # model = diffusion_model.load_from_checkpoint(
+    #   config.training.finetune_path,
+    #   tokenizer=tokenizer,
+    #   config=config)
   else:
     model = diffusion_model(config, tokenizer=valid_ds.tokenizer)
 
@@ -360,6 +367,8 @@ def main(config):
     _eval_ppl(**kwargs)
   elif config.mode == 'fid_eval':
     _eval_fid(**kwargs)
+  elif config.mode == 'gsm8k_eval':
+    tinygsm.gsm8k_eval(**kwargs)
   else:
     _train(**kwargs)
 
